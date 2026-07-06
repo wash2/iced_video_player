@@ -310,12 +310,16 @@ where
                 use cosmic::iced::Radians;
 
                 renderer.draw_image(
-                    handle.clone(),
-                    advanced::image::FilterMethod::Nearest,
+                    iced::core::Image {
+                        handle: handle.clone(),
+                        filter_method: Default::default(),
+                        rotation: Radians(0.),
+                        border_radius: Default::default(),
+                        opacity: Default::default(),
+                        snap: true,
+                    },
                     drawing_bounds,
-                    Radians(0.),
-                    1.0,
-                    [0.0; 4],
+                    drawing_bounds,
                 );
             }
         }

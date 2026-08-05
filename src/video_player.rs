@@ -430,11 +430,20 @@ where
                     }
                 }
 
-                shell.request_redraw();
+                // Frames and bus messages both wake the runtime through `Video::frames`, so a
+                // redraw per decoded frame is enough
+                if inner.upload_frame.load(Ordering::SeqCst)
+                    || inner.upload_text.load(Ordering::SeqCst)
+                {
+                    shell.request_redraw();
+                }
             } else {
-                shell.request_redraw_at(iced::window::RedrawRequest::At(
-                    Instant::now() + Duration::from_millis(32),
-                ));
+                // Paused or ended: nothing is producing frames, so do not schedule any wake-up
+                if inner.upload_frame.load(Ordering::SeqCst)
+                    || inner.upload_text.load(Ordering::SeqCst)
+                {
+                    shell.request_redraw();
+                }
             }
         }
     }

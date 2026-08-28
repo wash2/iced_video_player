@@ -1,4 +1,5 @@
 use crate::Error;
+use cosmic::iced::futures::channel::mpsc;
 use cosmic::iced::widget::image as img;
 use gstreamer as gst;
 use gstreamer_app as gst_app;
@@ -101,6 +102,8 @@ pub(crate) struct Internal {
 
     pub(crate) frame: Arc<Mutex<Frame>>,
     pub(crate) upload_frame: Arc<AtomicBool>,
+    pub(crate) frame_notify: mpsc::UnboundedSender<()>,
+    pub(crate) frame_notified: Arc<Mutex<Option<mpsc::UnboundedReceiver<()>>>>,
     pub(crate) redrawing: Arc<AtomicBool>,
     pub(crate) last_frame_time: Arc<Mutex<Instant>>,
     pub(crate) looping: bool,
@@ -224,6 +227,16 @@ impl Internal {
 #[derive(Debug)]
 pub struct Video(pub(crate) RwLock<Internal>);
 
+/// Identity for [`Video::frames`], hashed per video so each player gets its own subscription.
+#[derive(Clone)]
+struct FrameSubscription(Arc<Mutex<Option<mpsc::UnboundedReceiver<()>>>>);
+
+impl std::hash::Hash for FrameSubscription {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (Arc::as_ptr(&self.0) as usize).hash(state);
+    }
+}
+
 impl Drop for Video {
     fn drop(&mut self) {
         let inner = self.0.get_mut().expect("failed to lock");
@@ -330,6 +343,9 @@ impl Video {
         // NV12 = 12bpp
         let frame = Arc::new(Mutex::new(Frame::new()));
         let upload_frame = Arc::new(AtomicBool::new(false));
+        let (frame_notify, frame_notified) = mpsc::unbounded();
+        let frame_notify_ref = frame_notify.clone();
+        let frame_notify_bus = frame_notify.clone();
         let alive = Arc::new(AtomicBool::new(true));
         let last_frame_time = Arc::new(Mutex::new(Instant::now()));
 
@@ -374,6 +390,7 @@ impl Video {
                     }
 
                     upload_frame_ref.swap(true, Ordering::SeqCst);
+                    let _ = frame_notify_ref.unbounded_send(());
 
                     if let Some(at) = clear_subtitles_at {
                         if pts >= at {
@@ -414,6 +431,7 @@ impl Video {
                         if !has_video {
                             // Simulate frame upload when there is no video stream
                             upload_frame_ref.swap(true, Ordering::SeqCst);
+                            let _ = frame_notify_ref.unbounded_send(());
                             std::thread::sleep(Duration::from_secs_f64(1.0 / framerate));
                         }
                     }
@@ -427,7 +445,15 @@ impl Video {
         Ok(Video(RwLock::new(Internal {
             id,
 
-            bus: pipeline.bus().unwrap(),
+            bus: {
+                let bus = pipeline.bus().unwrap();
+                let notify = frame_notify_bus;
+                bus.set_sync_handler(move |_bus, _msg| {
+                    let _ = notify.unbounded_send(());
+                    gst::BusSyncReply::Pass
+                });
+                bus
+            },
             source: pipeline,
             alive,
             worker: Some(worker),
@@ -442,6 +468,8 @@ impl Video {
 
             frame,
             upload_frame,
+            frame_notify,
+            frame_notified: Arc::new(Mutex::new(Some(frame_notified))),
             redrawing: Arc::new(AtomicBool::new(false)),
             last_frame_time,
             looping: false,
@@ -468,6 +496,23 @@ impl Video {
 
     pub(crate) fn get_mut(&mut self) -> impl DerefMut<Target = Internal> + '_ {
         self.0.get_mut().expect("lock")
+    }
+
+    /// Yields an item whenever the pipeline has decoded a frame.
+    ///
+    /// Add this to the application's subscriptions so the GUI wakes on frame arrival
+    pub fn frames(&self) -> cosmic::iced::Subscription<()> {
+        cosmic::iced::Subscription::run_with(
+            FrameSubscription(self.0.read().expect("lock").frame_notified.clone()),
+            |data| {
+                use cosmic::iced::futures::stream::{self, StreamExt};
+
+                match data.0.lock().unwrap().take() {
+                    Some(receiver) => receiver.boxed(),
+                    None => stream::pending::<()>().boxed(),
+                }
+            },
+        )
     }
 
     pub fn has_video(&self) -> bool {

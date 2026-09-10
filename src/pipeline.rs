@@ -151,6 +151,9 @@ impl VideoPipeline {
         if width == 0 || height == 0 {
             return;
         }
+        // The frame is laid out with padded rows, the textures are the visible size.
+        let (stride, uv_offset) = crate::video::nv12_layout(width, height);
+        let (uv_width, uv_height) = (width.div_ceil(2), height.div_ceil(2));
 
         if let Entry::Vacant(entry) = self.videos.entry(video_id) {
             let texture_y = device.create_texture(&wgpu::TextureDescriptor {
@@ -171,8 +174,8 @@ impl VideoPipeline {
             let texture_uv = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("iced_video_player texture"),
                 size: wgpu::Extent3d {
-                    width: width / 2,
-                    height: height / 2,
+                    width: uv_width,
+                    height: uv_height,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -263,10 +266,10 @@ impl VideoPipeline {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &frame[..(width * height) as usize],
+            &frame[..(stride * height) as usize],
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(width),
+                bytes_per_row: Some(stride),
                 rows_per_image: Some(height),
             },
             wgpu::Extent3d {
@@ -283,15 +286,15 @@ impl VideoPipeline {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &frame[(width * height) as usize..],
+            &frame[uv_offset as usize..],
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(width),
-                rows_per_image: Some(height / 2),
+                bytes_per_row: Some(stride),
+                rows_per_image: Some(uv_height),
             },
             wgpu::Extent3d {
-                width: width / 2,
-                height: height / 2,
+                width: uv_width,
+                height: uv_height,
                 depth_or_array_layers: 1,
             },
         );

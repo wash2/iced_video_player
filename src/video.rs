@@ -301,8 +301,6 @@ impl Video {
             let s = caps.structure(0).ok_or(Error::Caps)?;
             let width = s.get::<i32>("width").map_err(|_| Error::Caps)?;
             let height = s.get::<i32>("height").map_err(|_| Error::Caps)?;
-            // resolution should be mod4
-            let width = ((width + 4 - 1) / 4) * 4;
             let framerate = s
                 .get::<gst::Fraction>("framerate")
                 .map_err(|_| Error::Caps)?;
@@ -648,8 +646,15 @@ impl Video {
     }
 }
 
+/// GStreamer's default NV12 layout
+/// rows are padded to 4 bytes and the chroma plane starts after an even number of luma rows
+pub(crate) fn nv12_layout(width: u32, height: u32) -> (u32, u32) {
+    let stride = (width + 3) & !3;
+    (stride, stride * ((height + 1) & !1))
+}
+
 pub(crate) fn yuv_to_rgba(yuv: &[u8], width: u32, height: u32, downscale: u32) -> Vec<u8> {
-    let uv_start = width * height;
+    let (stride, uv_start) = nv12_layout(width, height);
     let mut rgba = vec![];
 
     for y in 0..height / downscale {
@@ -657,9 +662,9 @@ pub(crate) fn yuv_to_rgba(yuv: &[u8], width: u32, height: u32, downscale: u32) -
             let x_src = x * downscale;
             let y_src = y * downscale;
 
-            let uv_i = uv_start + width * (y_src / 2) + x_src / 2 * 2;
+            let uv_i = uv_start + stride * (y_src / 2) + x_src / 2 * 2;
 
-            let y = yuv[(y_src * width + x_src) as usize] as f32;
+            let y = yuv[(y_src * stride + x_src) as usize] as f32;
             let u = yuv[uv_i as usize] as f32;
             let v = yuv[(uv_i + 1) as usize] as f32;
 

@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Position in the media.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Position {
@@ -625,8 +627,12 @@ impl Video {
 
                     inner.upload_frame.store(false, Ordering::SeqCst);
 
+                    let start = Instant::now();
                     while !inner.upload_frame.load(Ordering::SeqCst) {
-                        std::hint::spin_loop();
+                        if start.elapsed() >= THUMBNAIL_TIMEOUT {
+                            return Err(Error::Timeout);
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
                     }
                     let frame_guard = inner.frame.lock().map_err(|_| Error::Lock)?;
                     let frame = frame_guard.readable().ok_or(Error::Lock)?;
